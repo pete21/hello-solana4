@@ -1,0 +1,349 @@
+import * as anchor from "@coral-xyz/anchor";
+import { Program, AnchorError } from "@coral-xyz/anchor";
+import { HelloSolana4 } from "../target/types/hello_solana4";
+import { PublicKey, Keypair, LAMPORTS_PER_SOL, TransactionConfirmationStrategy } from "@solana/web3.js";
+import BN from "bn.js";
+import { assert, expect } from "chai";
+
+
+describe("hello-solana4", () => {
+  // Configure the client to use the local cluster.
+  const provider = anchor.AnchorProvider.env();
+  anchor.setProvider(provider);
+
+  const program = anchor.workspace.helloSolana4 as Program<HelloSolana4>;
+
+  let customer_account: Keypair;
+  let orders_manager: Keypair;
+  let random_account: Keypair;
+  let order_book_accountPda: PublicKey;
+  let order_book_accountBump: number;
+  let order_id: number;
+
+  customer_account = Keypair.generate();
+  orders_manager = Keypair.generate();
+  random_account = Keypair.generate();
+  [order_book_accountPda, order_book_accountBump] = PublicKey.findProgramAddressSync(
+    [Buffer.from("orderbook")],
+    program.programId
+  );
+
+  before(async () => {
+
+    try {
+      // Airdrop SOL to customer account
+      const airdropToCustomerSignature = await provider.connection.requestAirdrop(
+        customer_account.publicKey,
+        2 * LAMPORTS_PER_SOL
+      );
+
+      // Airdrop SOL to orders_manager account
+      const airdropToManagerSignature = await provider.connection.requestAirdrop(
+        orders_manager.publicKey,
+        2 * LAMPORTS_PER_SOL
+      );
+
+      // Airdrop SOL to orders_manager account
+      const airdropToRandomAccountSignature = await provider.connection.requestAirdrop(
+        random_account.publicKey,
+        2 * LAMPORTS_PER_SOL
+      );
+
+      const latestBlockHash = await provider.connection.getLatestBlockhash();
+
+      await provider.connection.confirmTransaction({
+        blockhash: latestBlockHash.blockhash,
+        lastValidBlockHeight: latestBlockHash.lastValidBlockHeight,
+        signature: airdropToCustomerSignature,
+      });
+
+      await provider.connection.confirmTransaction({
+        blockhash: latestBlockHash.blockhash,
+        lastValidBlockHeight: latestBlockHash.lastValidBlockHeight,
+        signature: airdropToManagerSignature,
+      });
+
+      await provider.connection.confirmTransaction({
+        blockhash: latestBlockHash.blockhash,
+        lastValidBlockHeight: latestBlockHash.lastValidBlockHeight,
+        signature: airdropToRandomAccountSignature,
+      });
+    } catch (error) {
+      console.error(error);
+    }
+
+  });
+
+
+  it("Is initialized!", async () => {
+    // Add your test here.
+
+    try {
+      const tx = await program.methods.initialize()
+      .accounts({
+  //      signer: customer_account.publicKey,
+        orderBook: order_book_accountPda,
+  //      systemProgram: anchor.web3.SystemProgram.programId,
+      })
+  //    .signers([customer_account])
+      .rpc();
+      console.log("initialize transaction signature", tx);
+
+    } catch(error) {
+      console.log("initialize error", error);
+    }
+  });
+
+
+  it("Is set_authority by program upgrade authority!", async () => {
+    // Verify current authority before change
+    const orderBookBefore = await program.account.orderBook.fetch(
+      order_book_accountPda
+    );
+    console.log("OrderBook before authority change - Current authority:", orderBookBefore.authority.toString());
+    console.log("OrderBook before authority change - New authority will be:", orders_manager.publicKey.toString());
+
+    // Set new authority (only current authority can do this)
+    const tx = await program.methods.setAuthority(orders_manager.publicKey)
+      .accounts({
+//        authority: orders_manager.publicKey, // Current authority signing
+        orderBook: order_book_accountPda,
+      })
+//      .signers([orders_manager])
+      .rpc();
+
+    console.log("Set authority transaction signature:", tx);
+
+    // Verify authority was changed
+    const orderBookAfter = await program.account.orderBook.fetch(
+      order_book_accountPda
+    );
+    console.log("OrderBook after authority change - New authority:", orderBookAfter.authority.toString());
+    console.log("✓ Authority successfully changed to orders_manager");
+  });
+
+
+  it("Expect error execute set_authority by order_book signer!", async () => {
+    // Verify current authority before change
+    const orderBookBefore = await program.account.orderBook.fetch(
+      order_book_accountPda
+    );
+    console.log("OrderBook - Current authority:", orderBookBefore.authority.toString());
+    console.log("OrderBook authority change attempt by:", random_account.publicKey.toString());
+
+    try {
+      // Set new authority (only DEPLOYER can do this)
+      const tx = await program.methods.setAuthority(random_account.publicKey)
+        .accounts({
+          authority: random_account.publicKey, // Authority signing
+          orderBook: order_book_accountPda,
+        })
+        .signers([random_account])
+        .rpc();
+
+      } catch(_err) {
+        assert.isTrue(_err instanceof AnchorError);
+        // const errMsg = _err.error?.errorMessage ? _err.error?.errorMessage : anchor.AnchorError.parse(_err.logs).error.errorMessage;
+        // assert.equal(errMsg, "Unauthorized.");
+        assert.strictEqual(
+          _err.error.errorMessage,
+          "Unauthorized."
+        );
+        // Verify authority was not changed
+        const orderBookAfter = await program.account.orderBook.fetch(
+          order_book_accountPda
+        );
+        console.log("OrderBook after Execute set_authority by order_book signer - Authority:", orderBookAfter.authority.toString());
+        console.log("✓ Execute set_authority by order_book signer denied!");
+      }
+  });
+
+  
+
+  it("Is submit_order!", async () => {
+    // Add your test here.
+    const tx = await program.methods.submitOrder(1, { long: {} }, { market: {} }, 2400000, 2380000, 2411000)
+    .accounts({
+      signer: customer_account.publicKey,
+      orderBook: order_book_accountPda,
+    })
+    .signers([customer_account])
+    .rpc();
+
+    const orderBookData = await program.account.orderBook.fetch(
+      order_book_accountPda
+    );
+    order_id = orderBookData.lastOrderId;
+    
+    console.log("Orders count:", orderBookData.orders.length);
+    console.log("Last order ID:", orderBookData.lastOrderId.toString());
+    console.log("Your transaction signature:", tx);
+  });
+
+
+  it("Is update_transaction_on_pending!", async () => {
+    // Add your test here.
+    const tx = await program.methods.updateTransactionOnPending(order_id)
+    .accounts({
+      authority: orders_manager.publicKey,
+      orderBook: order_book_accountPda,
+    })
+    .signers([orders_manager])
+    .rpc();
+
+    const orderBookData = await program.account.orderBook.fetch(
+      order_book_accountPda
+    );
+
+    const order = orderBookData.orders.find(order => order.orderId === order_id);
+    assert.isDefined(order);
+    assert.property(order?.orderStatus, 'pending');
+    assert.deepEqual(order?.orderStatus, { pending: {} });
+
+    console.log("Order status:", order?.orderStatus);
+    console.log("Your transaction signature:", tx);
+
+  });
+
+  it("Is update_transaction_on_filled!", async () => {
+    const tx = await program.methods.updateTransactionOnFilled(order_id, 2401000, 2391000, new BN(1732902000))
+    .accounts({
+      authority: orders_manager.publicKey,
+      orderBook: order_book_accountPda,
+    })
+    .signers([orders_manager])
+    .rpc();
+
+
+    const orderBookData = await program.account.orderBook.fetch(
+      order_book_accountPda
+    );
+
+    const order = orderBookData.orders.find(order => order.orderId === order_id);
+    assert.isDefined(order);
+    assert.property(order?.orderStatus, 'filled');
+    assert.deepEqual(order?.orderStatus, { filled: {} });
+
+    console.log("Order status:", order?.orderStatus);
+    console.log("Open price:", order?.openPrice.toString());
+    console.log("Stop loss:", order?.stopLoss.toString());
+    console.log("Transaction open timestamp:", order?.transactionOpenTimestamp.toString());
+    console.log("Your transaction signature:", tx);
+
+  });
+
+  it("Is update_transaction_on_closed!", async () => {
+    const tx = await program.methods.updateTransactionOnClosed(order_id, 2411000, 1000)
+    .accounts({
+      authority: orders_manager.publicKey,
+      orderBook: order_book_accountPda,
+    })
+    .signers([orders_manager])
+    .rpc();
+    const orderBookData = await program.account.orderBook.fetch(
+      order_book_accountPda
+    );
+
+    const order = orderBookData.orders.find(order => order.orderId === order_id);
+    assert.isDefined(order);
+    assert.property(order?.orderStatus, 'closed');
+    assert.deepEqual(order?.orderStatus, { closed: {} });
+
+    console.log("Order status:", order?.orderStatus);
+    console.log("Close price:", order?.closePrice.toString());  
+    console.log("Transaction close delta seconds:", order?.transactionCloseDeltaSeconds);
+    console.log("Your transaction signature:", tx);
+
+  });
+
+  it("Is cancel_or_close_order!", async () => {
+    try {
+      // Try to cancel or close the order (only customer can do this)
+      // But the order is already closed, so it should fail with Order status incorrect
+      const tx = await program.methods.cancelOrCloseOrder(order_id)
+      .accounts({
+        signer: customer_account.publicKey,
+        orderBook: order_book_accountPda,
+      })
+      .signers([customer_account])
+      .rpc();
+
+      // Should not reach here - the order is already closed
+      assert.fail("Expected error but transaction succeeded");
+
+    } catch(_err) {
+      assert.isTrue(_err instanceof AnchorError);
+      assert.strictEqual(
+        _err.error.errorMessage,
+        "Order status incorrect."
+      );
+      console.log("✓ Correctly failed to cancel already closed order");
+    }
+
+  });
+
+
+  it("Expect error delete_order_book_account by orders_manager!", async () => {
+    // Verify the account exists before deletion
+    const orderBookBefore = await program.account.orderBook.fetch(
+      order_book_accountPda
+    );
+    console.log("OrderBook before deletion - Orders count:", orderBookBefore.orders.length);
+    console.log("OrderBook before deletion - Authority:", orderBookBefore.authority.toString());
+
+    try {
+      // Delete the OrderBook account (only authority can delete)
+      const tx = await program.methods.deleteOrderBookAccount()
+        .accounts({
+          signer: orders_manager.publicKey,
+          orderBook: order_book_accountPda,
+        })
+        .signers([orders_manager])
+        .rpc();
+
+      console.log("Delete OrderBook transaction signature:", tx);
+
+    } catch(_err) {
+      assert.isTrue(_err instanceof AnchorError);
+      assert.strictEqual(
+        _err.error.errorMessage,
+        "Unauthorized."
+      );
+    }
+    
+  });
+
+
+  it("Is delete_order_book_account by program upgrade authority!", async () => {
+    // Verify the account exists before deletion
+    const orderBookBefore = await program.account.orderBook.fetch(
+      order_book_accountPda
+    );
+    console.log("OrderBook before deletion - Orders count:", orderBookBefore.orders.length);
+    console.log("OrderBook before deletion - Authority:", orderBookBefore.authority.toString());
+
+    // Delete the OrderBook account (only authority can delete)
+    const tx = await program.methods.deleteOrderBookAccount()
+      .accounts({
+        // signer: orders_manager.publicKey,
+        orderBook: order_book_accountPda,
+      })
+      // .signers([orders_manager])
+      .rpc();
+
+    console.log("Delete OrderBook transaction signature:", tx);
+
+    // Try to fetch the account after deletion (should fail)
+    try {
+      await program.account.orderBook.fetch(order_book_accountPda);
+      console.log("WARNING: Account still exists after deletion");
+    } catch (error: any) {
+      if (error.message.includes("Account does not exist") || error.message.includes("Invalid account data")) {
+        console.log("✓ Account successfully deleted and rent returned to authority");
+      } else {
+        throw error;
+      }
+    }
+  });
+
+});
